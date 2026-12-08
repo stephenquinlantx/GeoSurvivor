@@ -80,15 +80,44 @@
     display: flex; justify-content: space-between; align-items: flex-end; gap: 10px;
   }
   #loadout-bar {
-    display: flex; flex-wrap: wrap; gap: 5px; max-width: 72%;
+    display: flex; flex-direction: column; gap: 5px; max-width: 74%;
   }
-  .slot-chip {
-    background: rgba(8, 13, 28, 0.82); border: 1px solid rgba(62, 246, 255, 0.3);
-    border-radius: 8px; padding: 3px 7px; font-size: 11px; font-weight: 700;
-    display: flex; align-items: center; gap: 4px;
+  .slot-row {
+    display: flex; align-items: center; gap: 5px;
   }
-  .slot-chip.evo { border-color: #ffd166; color: #ffd166; box-shadow: 0 0 10px rgba(255, 209, 102, 0.28); }
-  .slot-chip.passive { border-color: rgba(167, 139, 250, 0.45); color: #c4b5fd; }
+  .slot-row-label {
+    font-size: 9px; font-weight: 900; letter-spacing: 0.9px; color: #94a3b8;
+    width: 28px; text-transform: uppercase;
+  }
+  .slot-sq {
+    width: 34px; height: 34px; border-radius: 8px; position: relative;
+    background: rgba(8, 13, 28, 0.84); border: 1px solid rgba(62, 246, 255, 0.42);
+    display: flex; align-items: center; justify-content: center;
+    font-size: 16px; box-shadow: 0 0 8px rgba(0, 210, 255, 0.12);
+    backdrop-filter: blur(4px);
+  }
+  .slot-sq.empty {
+    background: rgba(8, 13, 28, 0.42); border: 1px dashed rgba(148, 163, 184, 0.24);
+    box-shadow: none;
+  }
+  .slot-sq.evo {
+    border-color: #ffd166; background: rgba(40, 28, 8, 0.85);
+    box-shadow: 0 0 12px rgba(255, 209, 102, 0.35);
+  }
+  .slot-sq.passive {
+    border-color: rgba(167, 139, 250, 0.55);
+    box-shadow: 0 0 8px rgba(167, 139, 250, 0.16);
+  }
+  .slot-sq.passive.empty {
+    border-color: rgba(167, 139, 250, 0.22); box-shadow: none;
+  }
+  .slot-lvl {
+    position: absolute; right: 2px; bottom: 1px;
+    font-size: 9px; font-weight: 900; line-height: 1;
+    color: #3ef6ff; text-shadow: 0 1px 2px #000;
+  }
+  .slot-sq.evo .slot-lvl { color: #ffd166; }
+  .slot-sq.passive .slot-lvl { color: #c4b5fd; }
 
   #dash-btn {
     pointer-events: auto; touch-action: manipulation;
@@ -363,8 +392,11 @@
 <div id="modal-draft" class="modal-backdrop">
   <div class="modal-card" style="max-width:760px;">
     <div class="modal-header">
-      <div class="modal-title">SYSTEM UPGRADE DRAFT</div>
-      <div class="small-muted" id="draft-sub">Choose 1 module to install</div>
+      <div>
+        <div class="modal-title">SYSTEM UPGRADE DRAFT</div>
+        <div class="small-muted" id="draft-sub">Choose 1 module to install</div>
+      </div>
+      <button class="btn btn-gold" id="btn-draft-reroll" style="display:none;">🎲 Reroll (0)</button>
     </div>
     <div class="modal-body">
       <div id="draft-cards" class="draft-grid"></div>
@@ -499,7 +531,7 @@ function persistSave() {
 const STAGES = [
   { id: 'standard', name: 'Standard Grid', desc: 'Balanced escalation. Boss every 90s. Victory at 15:00.', speedMult: 1.0, hpMult: 1.0, coinMult: 1.0, bossInterval: 90 },
   { id: 'hyper', name: 'Hyper Mode', desc: '+35% enemy speed & density. +50% Data Coins.', speedMult: 1.35, hpMult: 1.15, coinMult: 1.5, bossInterval: 75 },
-  { id: 'bossrush', name: 'Boss Rush', desc: 'Bosses spawn every 45s! +75% Data Coins.', speedMult: 1.15, hpMult: 1.1, coinMult: 1.75, bossInterval: 45 },
+  { id: 'bossrush', name: 'Boss Rush', desc: 'Bosses spawn every 45s! +40% XP & +75% Data Coins.', speedMult: 1.15, hpMult: 0.9, coinMult: 1.75, xpMult: 1.4, bossInterval: 45, isBossRush: true },
   { id: 'wave', name: 'Wave Mode', desc: 'Timed overlapping waves. Difficulty scales every 10 waves + Boss every 10th wave.', speedMult: 1.0, hpMult: 1.0, coinMult: 1.35, bossInterval: 99999, isWaveMode: true, waveInterval: 22 },
   { id: 'richard', name: 'RICHARD MODE', desc: 'Too easy? Prove it. 2.2× lethal hits, smart AI, grid strikes, double bosses, 2-card drafts. 2.5× Coins.', speedMult: 1.18, hpMult: 1.0, coinMult: 2.5, bossInterval: 70, isRichardMode: true }
 ];
@@ -525,7 +557,8 @@ const ARMORY_ITEMS = [
   { id: 'area', name: 'Field Expansion', desc: '+8% weapon area per rank', max: 5, baseCost: 70 },
   { id: 'magnet', name: 'Tractor Array', desc: '+18% pickup radius per rank', max: 5, baseCost: 45 },
   { id: 'greed', name: 'Data Siphon', desc: '+15% Data Coins per rank', max: 5, baseCost: 80 },
-  { id: 'armor', name: 'Vector Plating', desc: '+1.5 flat damage reduction per rank', max: 5, baseCost: 65 }
+  { id: 'armor', name: 'Vector Plating', desc: '+1.5 flat damage reduction per rank', max: 5, baseCost: 65 },
+  { id: 'reroll', name: 'Draft Reroll', desc: '+1 upgrade reroll per run per rank', max: 2, costs: [2000, 5000] }
 ];
 
 const PASSIVES = {
@@ -1448,7 +1481,8 @@ function startRun() {
     dashVZ: 0,
     overdriveTimer: 0,
     downed: false,
-    reviveProg: 0
+    reviveProg: 0,
+    rerollsLeft: getArmoryBonus('reroll')
   };
 
   if (isCoop()) {
@@ -1470,7 +1504,8 @@ function startRun() {
       dashVZ: 0,
       overdriveTimer: 0,
       downed: false,
-      reviveProg: 0
+      reviveProg: 0,
+      rerollsLeft: getArmoryBonus('reroll')
     };
     document.getElementById('p2-hp-wrap').style.display = 'block';
     if (netRole === 'host' && netConn && netConn.open) {
@@ -1566,6 +1601,12 @@ function killEnemy(en) {
     spawnSparks(en.x, en.z, 380, en.color, 480, 18, 320);
     spawnSparks(en.x, en.z, 180, '#ffd166', 420, 20, 300);
     vaults.push({ x: en.x, z: en.z, rot: 0 });
+    // Drop a burst of high-value XP gems so killing bosses fuels leveling
+    const bossXpPerGem = Math.max(12, Math.round(nextXP * 0.14));
+    for (let g = 0; g < 5; g++) {
+      const ga = (g / 5) * Math.PI * 2;
+      gems.push({ x: en.x + Math.cos(ga) * 28, z: en.z + Math.sin(ga) * 28, val: bossXpPerGem, isCoin: false });
+    }
     if (stage.isRichardMode && !remainingBoss) {
       showBanner('👑 OK RICHARD, THAT WAS ACTUALLY CLEAN. GRAB THE VAULT!', '#ffd166');
     } else {
@@ -1610,7 +1651,7 @@ function spawnWaveEnemy(forceKind = null, angleOverride = null, waveTier = null)
     unlockRank = waveTier;
   } else {
     const mins = elapsed / 60;
-    scaleHp = (1 + mins * 0.55 + mins * mins * 0.08) * stage.hpMult;
+    scaleHp = (1 + mins * 0.42 + mins * mins * 0.035) * stage.hpMult;
     scaleSpd = stage.speedMult;
     unlockRank = mins > 3 ? 3 : mins > 2 ? 2 : mins > 1.5 ? 1 : 0;
   }
@@ -1649,7 +1690,8 @@ function spawnBoss(angleOverride = null, silent = false) {
   bossIdx++;
   const ang = angleOverride !== null ? angleOverride : Math.random() * Math.PI * 2;
   const dist = 560 / camZoom;
-  const hp = Math.round(tpl.hp * (1 + cycle * 0.9) * stage.hpMult * (isCoop() ? 1.45 : 1.0));
+  const cycleScale = stage.isBossRush ? 0.55 : 0.8;
+  const hp = Math.round(tpl.hp * (1 + cycle * cycleScale) * stage.hpMult * (isCoop() ? 1.45 : 1.0));
   const segs = (tpl.kind === 'ouroboros' || tpl.kind === 'leviathan')
     ? Array.from({ length: 10 }, (_, i) => ({ x: player.x + Math.cos(ang) * dist, z: player.z + Math.sin(ang) * dist, r: Math.max(10, tpl.r - i * 1.4) }))
     : null;
@@ -2707,13 +2749,13 @@ function update(dt) {
         runCoins += gainedCoins;
         addFloatText(player.x, player.z, `+${gainedCoins}◈`, '#ffd166');
       } else {
-        const xpBonus = stage.isRichardMode ? 1.25 * streakMult : 1.0;
+        const xpBonus = (stage.xpMult || 1.0) * (stage.isRichardMode ? 1.25 * streakMult : 1.0);
         xp += g.val * stats.greed * xpBonus;
         sfxXP();
         if (xp >= nextXP) {
           xp -= nextXP;
           level++;
-          nextXP = Math.round(nextXP * 1.28 + 10);
+          nextXP = level < 15 ? Math.round(nextXP * 1.22 + 10) : Math.round(nextXP * 1.10 + 22);
           openDraft();
           return;
         }
@@ -3386,20 +3428,51 @@ function updateLoadoutHUD() {
   if (!player) return;
   const bar = document.getElementById('loadout-bar');
   bar.innerHTML = '';
-  player.weapons.forEach(w => {
-    const def = WEAPONS[w.id];
-    const el = document.createElement('div');
-    el.className = 'slot-chip' + (w.evolved ? ' evo' : '');
-    el.textContent = `${def.icon} ${w.evolved ? def.evoName : def.name} ${w.evolved ? '★' : 'Lv' + w.lvl}`;
-    bar.appendChild(el);
-  });
-  Object.keys(player.passives).forEach(pid => {
-    const p = PASSIVES[pid];
-    const el = document.createElement('div');
-    el.className = 'slot-chip passive';
-    el.textContent = `${p.icon} Lv${player.passives[pid]}`;
-    bar.appendChild(el);
-  });
+
+  // Row 1: 6 Weapon Slots
+  const wepRow = document.createElement('div');
+  wepRow.className = 'slot-row';
+  const wepLbl = document.createElement('span');
+  wepLbl.className = 'slot-row-label';
+  wepLbl.textContent = 'WEP';
+  wepRow.appendChild(wepLbl);
+  for (let i = 0; i < 6; i++) {
+    const sq = document.createElement('div');
+    const w = player.weapons[i];
+    if (w) {
+      const def = WEAPONS[w.id];
+      sq.className = 'slot-sq' + (w.evolved ? ' evo' : '');
+      sq.title = `${w.evolved ? def.evoName : def.name} (${w.evolved ? 'EVOLVED' : 'Lv ' + w.lvl})`;
+      sq.innerHTML = `${def.icon}<span class="slot-lvl">${w.evolved ? '★' : w.lvl}</span>`;
+    } else {
+      sq.className = 'slot-sq empty';
+    }
+    wepRow.appendChild(sq);
+  }
+  bar.appendChild(wepRow);
+
+  // Row 2: 6 Passive Slots
+  const pasRow = document.createElement('div');
+  pasRow.className = 'slot-row';
+  const pasLbl = document.createElement('span');
+  pasLbl.className = 'slot-row-label';
+  pasLbl.textContent = 'PAS';
+  pasRow.appendChild(pasLbl);
+  const pKeys = Object.keys(player.passives);
+  for (let i = 0; i < 6; i++) {
+    const sq = document.createElement('div');
+    const pid = pKeys[i];
+    if (pid && PASSIVES[pid]) {
+      const p = PASSIVES[pid];
+      sq.className = 'slot-sq passive';
+      sq.title = `${p.name} (Lv ${player.passives[pid]})`;
+      sq.innerHTML = `${p.icon}<span class="slot-lvl">${player.passives[pid]}</span>`;
+    } else {
+      sq.className = 'slot-sq passive empty';
+    }
+    pasRow.appendChild(sq);
+  }
+  bar.appendChild(pasRow);
 }
 
 function evolveWeapon(w) {
@@ -3550,6 +3623,8 @@ function checkResumeOnlineDraft() {
 }
 
 function openGuestDraft(picks) {
+  const rb = document.getElementById('btn-draft-reroll');
+  if (rb) rb.style.display = 'none';
   gameState = 'draft';
   joyActive = false;
   sfxLevel();
@@ -3620,6 +3695,23 @@ function buildDraftPicksFor(targetP) {
 
 function renderDraftFor(targetP, label, onDone) {
   document.getElementById('draft-sub').textContent = label;
+  const rerollBtn = document.getElementById('btn-draft-reroll');
+  if (rerollBtn) {
+    const left = (targetP && targetP.rerollsLeft) || 0;
+    if (left > 0) {
+      rerollBtn.style.display = 'inline-block';
+      rerollBtn.textContent = `🎲 Reroll (${left})`;
+      rerollBtn.onclick = () => {
+        if ((targetP.rerollsLeft || 0) <= 0) return;
+        targetP.rerollsLeft--;
+        sfxShoot();
+        renderDraftFor(targetP, label, onDone);
+      };
+    } else {
+      rerollBtn.style.display = 'none';
+      rerollBtn.onclick = null;
+    }
+  }
   const picks = buildDraftPicksFor(targetP);
   const wrap = document.getElementById('draft-cards');
   wrap.innerHTML = '';
@@ -3823,7 +3915,7 @@ function renderArmory() {
   wrap.innerHTML = '';
   ARMORY_ITEMS.forEach(item => {
     const rank = save.armory[item.id] || 0;
-    const cost = Math.round(item.baseCost * (1 + rank * 0.75));
+    const cost = item.costs ? (item.costs[rank] || 0) : Math.round(item.baseCost * (1 + rank * 0.75));
     const el = document.createElement('div');
     el.className = 'armory-item';
     el.innerHTML = `
@@ -3856,7 +3948,7 @@ function refundArmory() {
   let refunded = 0;
   ARMORY_ITEMS.forEach(item => {
     const rank = save.armory[item.id] || 0;
-    for (let r = 0; r < rank; r++) refunded += Math.round(item.baseCost * (1 + r * 0.75));
+    for (let r = 0; r < rank; r++) refunded += item.costs ? (item.costs[r] || 0) : Math.round(item.baseCost * (1 + r * 0.75));
   });
   save.armory = {};
   save.coins += refunded;
