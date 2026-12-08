@@ -184,6 +184,27 @@
     border-color: #3ef6ff; background: rgba(62, 246, 255, 0.12);
     box-shadow: 0 0 14px rgba(62, 246, 255, 0.2);
   }
+  .mp-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .mp-btn {
+    flex: 1; min-width: 130px; background: rgba(15, 23, 42, 0.72);
+    border: 1px solid rgba(148, 163, 184, 0.25); border-radius: 12px;
+    padding: 9px 12px; color: #e2e8f0; cursor: pointer; text-align: left;
+    transition: border-color 0.15s, background 0.15s;
+  }
+  .mp-btn.active { border-color: #3ef6ff; background: rgba(62, 246, 255, 0.14); }
+  #online-panel {
+    display: none; margin-top: 8px; padding: 10px 12px; border-radius: 12px;
+    background: rgba(8, 13, 28, 0.85); border: 1px solid rgba(62, 246, 255, 0.35);
+    gap: 8px; flex-wrap: wrap; align-items: center;
+  }
+  #online-panel.open { display: flex; }
+  .code-input {
+    background: #050811; color: #3ef6ff; border: 1px solid rgba(62, 246, 255, 0.45);
+    border-radius: 10px; padding: 8px 10px; font-family: monospace; font-size: 13px;
+    font-weight: 800; letter-spacing: 1.5px; text-transform: uppercase; width: 140px;
+  }
+  #p2-hp-wrap { display: none; }
+  #p2-hp-fill { background: linear-gradient(90deg, #ff6b9d, #ffd166); width: 100%; }
   .ship-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
   .ship-card {
     background: rgba(15, 23, 42, 0.72); border: 1px solid rgba(148, 163, 184, 0.25);
@@ -252,6 +273,7 @@
   <div class="hud-top">
     <div class="hud-left">
       <div class="bar-wrap"><div id="hp-fill" class="bar-fill"></div><div id="hp-text" class="bar-label">HP 100 / 100</div></div>
+      <div class="bar-wrap" id="p2-hp-wrap"><div id="p2-hp-fill" class="bar-fill"></div><div id="p2-hp-text" class="bar-label">P2 HP 100 / 100</div></div>
       <div class="bar-wrap"><div id="xp-fill" class="bar-fill"></div><div id="xp-text" class="bar-label">LVL 1</div></div>
       <div class="hud-stats-row">
         <span class="pill">☠ <span id="kills-val">0</span></span>
@@ -296,6 +318,28 @@
       </div>
     </div>
     <div class="modal-body">
+      <div class="section-label">0. Multiplayer Mode</div>
+      <div class="mp-row">
+        <button class="mp-btn active" id="mp-solo" onclick="setMpMode('solo')">
+          <div style="font-weight:800;font-size:13px;">👤 Solo</div>
+          <div class="small-muted" style="font-size:11px;">1-Player Classic</div>
+        </button>
+        <button class="mp-btn" id="mp-couch" onclick="setMpMode('couch')">
+          <div style="font-weight:800;font-size:13px;">👥 Couch Co-op</div>
+          <div class="small-muted" style="font-size:11px;">P1: WASD+Space · P2: Arrows+Shift/Enter</div>
+        </button>
+        <button class="mp-btn" id="mp-online" onclick="setMpMode('online')">
+          <div style="font-weight:800;font-size:13px;">🌐 Online Co-op</div>
+          <div class="small-muted" style="font-size:11px;">P2P Room Code (Free · No Server)</div>
+        </button>
+      </div>
+      <div id="online-panel">
+        <button class="btn btn-gold" id="btn-host-room" onclick="hostOnlineRoom()">📡 Host Room</button>
+        <input type="text" id="join-code-input" class="code-input" placeholder="ROOM CODE" maxlength="10" />
+        <button class="btn btn-primary" id="btn-join-room" style="padding:8px 14px;font-size:12px;" onclick="joinOnlineRoom()">🔗 Join</button>
+        <div id="online-status" class="small-muted" style="flex:1;min-width:180px;">Host a room or enter your teammate's code.</div>
+      </div>
+
       <div class="section-label">1. Select 3D Sector Stage</div>
       <div id="stage-select" class="stage-row"></div>
 
@@ -1064,6 +1108,239 @@ let dashGhosts = [];
 let floatTexts = [];
 let damageLog = {};
 
+// Multiplayer State (Solo | Couch Co-op | Online P2P via PeerJS)
+let mpMode = 'solo'; // 'solo' | 'couch' | 'online'
+let netRole = 'none'; // 'none' | 'host' | 'guest'
+let peer = null;
+let netConn = null;
+let roomCode = '';
+let player2 = null;
+let remoteInput = { x: 0, z: 0, dash: false };
+let netSendTimer = 0;
+let draftQueue = []; // For Couch Co-op sequential P1 -> P2 drafts
+let activeDraftPlayer = 1;
+let onlineDraftDone = { p1: false, p2: false };
+
+function isCoop() {
+  return mpMode === 'couch' || (mpMode === 'online' && netConn && netConn.open);
+}
+
+function getAllPlayers() {
+  const arr = [];
+  if (player) arr.push(player);
+  if (player2) arr.push(player2);
+  return arr;
+}
+
+function getAlivePlayers() {
+  return getAllPlayers().filter(p => !p.downed);
+}
+
+function getNearestAlivePlayer(x, z) {
+  const alive = getAlivePlayers();
+  if (alive.length === 0) return player;
+  if (alive.length === 1) return alive[0];
+  const d0 = Math.hypot(alive[0].x - x, alive[0].z - z);
+  const d1 = Math.hypot(alive[1].x - x, alive[1].z - z);
+  return d0 <= d1 ? alive[0] : alive[1];
+}
+
+function setMpMode(mode) {
+  mpMode = mode;
+  ['solo', 'couch', 'online'].forEach(m => {
+    const el = document.getElementById('mp-' + m);
+    if (el) el.classList.toggle('active', m === mode);
+  });
+  const panel = document.getElementById('online-panel');
+  if (panel) panel.classList.toggle('open', mode === 'online');
+  if (mode !== 'online' && peer) {
+    try { peer.destroy(); } catch (e) {}
+    peer = null; netConn = null; netRole = 'none';
+  }
+}
+
+function loadPeerJS(cb) {
+  if (typeof Peer !== 'undefined') { cb(); return; }
+  const urls = [
+    'https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js',
+    'https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js'
+  ];
+  let i = 0;
+  function next() {
+    if (i >= urls.length) {
+      document.getElementById('online-status').textContent = '❌ Could not load PeerJS CDN.';
+      return;
+    }
+    const s = document.createElement('script');
+    s.src = urls[i++];
+    s.async = true;
+    s.onload = () => { if (typeof Peer !== 'undefined') cb(); else next(); };
+    s.onerror = next;
+    document.head.appendChild(s);
+  }
+  next();
+}
+
+function setOnlineStatus(msg) {
+  const el = document.getElementById('online-status');
+  if (el) el.textContent = msg;
+}
+
+function hostOnlineRoom() {
+  setOnlineStatus('⏳ Connecting to PeerJS relay...');
+  loadPeerJS(() => {
+    if (peer) { try { peer.destroy(); } catch (e) {} }
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    let code = '';
+    for (let i = 0; i < 5; i++) code += chars[Math.floor(Math.random() * chars.length)];
+    roomCode = code;
+    netRole = 'host';
+    peer = new Peer('GEOSURV-' + code);
+    peer.on('open', () => {
+      setOnlineStatus(`✅ Room Code: ${code} — Share with P2, then Launch!`);
+      document.getElementById('join-code-input').value = code;
+    });
+    peer.on('connection', conn => {
+      netConn = conn;
+      conn.on('open', () => {
+        setOnlineStatus(`🟢 P2 Connected to ${code}! Click LAUNCH to start.`);
+        showBanner('🌐 P2 CONNECTED! READY TO LAUNCH', '#34d399');
+      });
+      conn.on('data', handleNetData);
+      conn.on('close', () => {
+        setOnlineStatus('🔴 P2 disconnected.');
+        netConn = null;
+      });
+    });
+    peer.on('error', err => {
+      setOnlineStatus('❌ Network error: ' + (err.type || err.message));
+    });
+  });
+}
+
+function joinOnlineRoom() {
+  const code = (document.getElementById('join-code-input').value || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (!code) { setOnlineStatus('Enter a 5-character room code first.'); return; }
+  setOnlineStatus(`⏳ Joining room ${code}...`);
+  loadPeerJS(() => {
+    if (peer) { try { peer.destroy(); } catch (e) {} }
+    netRole = 'guest';
+    roomCode = code;
+    peer = new Peer();
+    peer.on('open', () => {
+      netConn = peer.connect('GEOSURV-' + code, { reliable: false });
+      netConn.on('open', () => {
+        setOnlineStatus(`🟢 Connected to ${code}! Waiting for Host to launch...`);
+        showBanner('🌐 CONNECTED TO HOST!', '#34d399');
+      });
+      netConn.on('data', handleNetData);
+      netConn.on('close', () => {
+        setOnlineStatus('🔴 Disconnected from Host.');
+        netConn = null;
+        if (gameState === 'playing') returnToHangar();
+      });
+    });
+    peer.on('error', err => {
+      setOnlineStatus('❌ Could not join: ' + (err.type || err.message));
+    });
+  });
+}
+
+function handleNetData(msg) {
+  if (!msg || !msg.t) return;
+  if (netRole === 'host') {
+    if (msg.t === 'input') {
+      remoteInput.x = msg.x || 0;
+      remoteInput.z = msg.z || 0;
+      if (msg.dash) remoteInput.dash = true;
+    } else if (msg.t === 'draftPick') {
+      applyDraftChoice(player2, msg.opt);
+      onlineDraftDone.p2 = true;
+      checkResumeOnlineDraft();
+    }
+  } else if (netRole === 'guest') {
+    if (msg.t === 'start') {
+      closeModals();
+      document.getElementById('hud').style.display = 'flex';
+      document.getElementById('p2-hp-wrap').style.display = 'block';
+      gameState = 'playing';
+      showBanner('🌐 ONLINE CO-OP MISSION STARTED!', '#3ef6ff');
+    } else if (msg.t === 'state') {
+      applyGuestSnapshot(msg.s);
+    } else if (msg.t === 'draft') {
+      openGuestDraft(msg.picks);
+    } else if (msg.t === 'resume') {
+      closeModals();
+      gameState = 'playing';
+    } else if (msg.t === 'over') {
+      gameState = 'over';
+      document.getElementById('over-title').textContent = msg.victory ? 'SECTOR CLEARED!' : 'CORE BREACHED';
+      document.getElementById('over-coins').textContent = `+${msg.coins} Data Coins`;
+      document.getElementById('over-summary').textContent = msg.summary;
+      document.getElementById('dps-breakdown').innerHTML = '';
+      document.getElementById('btn-endless').style.display = 'none';
+      if (netRole === 'host' && netConn && netConn.open) {
+    try { netConn.send({ t: 'over', victory, coins: totalEarned, summary: document.getElementById('over-summary').textContent }); } catch (e) {}
+  }
+  document.getElementById('modal-over').classList.add('open');
+    }
+  }
+}
+
+function sendHostSnapshot() {
+  if (netRole !== 'host' || !netConn || !netConn.open) return;
+  const snap = {
+    el: elapsed, lv: level, xp, nxp: nextXP, k: kills, rc: runCoins,
+    wn: waveNum, wt: waveTimer, stg: save.selectedStage,
+    p1: player ? { x: player.x, z: player.z, r: player.rot, hp: player.hp, mhp: player.maxHp, c: player.color, df: player.damageFlash, dn: !!player.downed, rv: player.reviveProg || 0, ob: player.orbitBlades } : null,
+    p2: player2 ? { x: player2.x, z: player2.z, r: player2.rot, hp: player2.hp, mhp: player2.maxHp, c: player2.color, df: player2.damageFlash, dn: !!player2.downed, rv: player2.reviveProg || 0, cd: player2.dashCd, ob: player2.orbitBlades } : null,
+    en: enemies.map(e => ({ k: e.kind, x: e.x, z: e.z, r: e.r, c: e.color, hf: e.hitFlash, ch: e.chillTimer, b: !!e.isBoss, lr: e.laserRot || 0, sg: e.segs })),
+    pr: projectiles.map(p => ({ k: p.kind, x: p.x, z: p.z, r: p.r, c: p.color })),
+    eb: enemyBullets.map(b => ({ x: b.x, z: b.z, r: b.r, c: b.color })),
+    hz: hazards.map(h => ({ k: h.kind, x: h.x, z: h.z, r: h.r, e: !!h.evo, rot: h.rot || 0, ph: h.phase || 0 })),
+    gm: gems.map(g => ({ x: g.x, z: g.z, ic: !!g.isCoin })),
+    pu: powerups.map(p => ({ x: p.x, z: p.z, c: p.color })),
+    vl: vaults.map(v => ({ x: v.x, z: v.z, rot: v.rot })),
+    bc: beacons.map(b => ({ x: b.x, z: b.z, r: b.r, ch: b.charge, mc: b.maxCharge })),
+    sw: shockwaves.map(s => ({ x: s.x, z: s.z, r: s.r, c: s.color, l: s.life, ml: s.maxLife })),
+    gs: gridStrikes.map(g => ({ x: g.x, z: g.z, r: g.r, t: g.t, mt: g.maxT })),
+    ab: activeBoss ? { n: activeBoss.name, hp: activeBoss.hp, mhp: activeBoss.maxHp } : null
+  };
+  try { netConn.send({ t: 'state', s: snap }); } catch (e) {}
+}
+
+function applyGuestSnapshot(s) {
+  elapsed = s.el; level = s.lv; xp = s.xp; nextXP = s.nxp; kills = s.k; runCoins = s.rc;
+  waveNum = s.wn; waveTimer = s.wt;
+  if (s.p1) {
+    player = { x: s.p1.x, z: s.p1.z, rot: s.p1.r, hp: s.p1.hp, maxHp: s.p1.mhp, color: s.p1.c, damageFlash: s.p1.df, downed: s.p1.dn, reviveProg: s.p1.rv, orbitBlades: s.p1.ob || [], weapons: [], passives: {}, dashCd: 0 };
+  }
+  if (s.p2) {
+    player2 = { x: s.p2.x, z: s.p2.z, rot: s.p2.r, hp: s.p2.hp, maxHp: s.p2.mhp, color: s.p2.c, damageFlash: s.p2.df, downed: s.p2.dn, reviveProg: s.p2.rv, orbitBlades: s.p2.ob || [], weapons: [], passives: {}, dashCd: s.p2.cd || 0 };
+    camX += (player2.x - camX) * 0.25;
+    camZ += (player2.z - camZ) * 0.25;
+  }
+  enemies = (s.en || []).map(e => ({ kind: e.k, x: e.x, z: e.z, r: e.r, color: e.c, hitFlash: e.hf, chillTimer: e.ch, isBoss: e.b, laserRot: e.lr, segs: e.sg }));
+  projectiles = (s.pr || []).map(p => ({ kind: p.k, x: p.x, z: p.z, r: p.r, color: p.c }));
+  enemyBullets = (s.eb || []).map(b => ({ x: b.x, z: b.z, r: b.r, color: b.c }));
+  hazards = (s.hz || []).map(h => ({ kind: h.k, x: h.x, z: h.z, r: h.r, evo: h.e, rot: h.rot, phase: h.ph }));
+  gems = (s.gm || []).map(g => ({ x: g.x, z: g.z, isCoin: g.ic }));
+  powerups = (s.pu || []).map(p => ({ x: p.x, z: p.z, color: p.c }));
+  vaults = (s.vl || []).map(v => ({ x: v.x, z: v.z, rot: v.rot }));
+  beacons = (s.bc || []).map(b => ({ x: b.x, z: b.z, r: b.r, charge: b.ch, maxCharge: b.mc }));
+  shockwaves = (s.sw || []).map(w => ({ x: w.x, z: w.z, r: w.r, color: w.c, life: w.l, maxLife: w.ml }));
+  gridStrikes = (s.gs || []).map(g => ({ x: g.x, z: g.z, r: g.r, t: g.t, maxT: g.mt }));
+  if (s.ab) {
+    activeBoss = { name: s.ab.n, hp: s.ab.hp, maxHp: s.ab.mhp };
+    document.getElementById('boss-name').textContent = s.ab.n;
+    document.getElementById('boss-bar-wrap').style.display = 'block';
+  } else {
+    activeBoss = null;
+    document.getElementById('boss-bar-wrap').style.display = 'none';
+  }
+  updateHUD();
+}
+
 // Input State (Keyboard + Virtual Joystick + Orbit/Pinch)
 const keys = {};
 let joyActive = false, joyId = null, joyOriginX = 0, joyOriginY = 0, joyCurX = 0, joyCurY = 0;
@@ -1072,9 +1349,9 @@ let pinchDist = 0, pinchMidX = 0, pinchMidY = 0;
 
 function getArmoryBonus(id) { return save.armory[id] || 0; }
 
-function getPlayerStats() {
+function getPlayerStats(targetP = null) {
   const ship = SHIPS.find(s => s.id === save.selectedShip) || SHIPS[0];
-  const p = player;
+  const p = targetP || player;
   const pLvl = id => (p && p.passives[id]) || 0;
   const might = (ship.might + getArmoryBonus('might') * 0.08) * (1 + pLvl('might') * 0.14);
   const cooldown = Math.max(0.32, (1 - getArmoryBonus('cooldown') * 0.05) * (1 - pLvl('cooldown') * 0.09));
@@ -1150,8 +1427,13 @@ function startRun() {
   beamVfx = []; shockwaves = []; gridRipples = []; dashGhosts = []; floatTexts = [];
   damageLog = {};
 
+  if (mpMode === 'online' && netRole === 'guest') {
+    showBanner('Waiting for Host to launch the mission!', '#3ef6ff');
+    return;
+  }
+
   player = {
-    x: 0, z: 0, vx: 0, vz: 0, rot: 0, targetRot: 0,
+    id: 1, x: isCoop() ? -38 : 0, z: 0, vx: 0, vz: 0, rot: 0, targetRot: 0,
     hp: ship.hp + getArmoryBonus('hp') * 18,
     maxHp: ship.hp + getArmoryBonus('hp') * 18,
     color: ship.color,
@@ -1164,8 +1446,41 @@ function startRun() {
     dashTimer: 0,
     dashVX: 0,
     dashVZ: 0,
-    overdriveTimer: 0
+    overdriveTimer: 0,
+    downed: false,
+    reviveProg: 0
   };
+
+  if (isCoop()) {
+    const p2Color = ship.color === '#ff6b9d' ? '#ffd166' : '#ff6b9d';
+    const p2StartWep = ship.startWep === 'pulse' ? 'whip' : 'pulse';
+    player2 = {
+      id: 2, x: 38, z: 0, vx: 0, vz: 0, rot: 0, targetRot: 0,
+      hp: ship.hp + getArmoryBonus('hp') * 18,
+      maxHp: ship.hp + getArmoryBonus('hp') * 18,
+      color: p2Color,
+      weapons: [{ id: p2StartWep, lvl: 1, cd: 0.25, evolved: false, orbitAngle: 0, bladeSpin: 0 }],
+      passives: {},
+      orbitBlades: [],
+      invuln: 0,
+      damageFlash: 0,
+      dashCd: 0,
+      dashTimer: 0,
+      dashVX: 0,
+      dashVZ: 0,
+      overdriveTimer: 0,
+      downed: false,
+      reviveProg: 0
+    };
+    document.getElementById('p2-hp-wrap').style.display = 'block';
+    if (netRole === 'host' && netConn && netConn.open) {
+      try { netConn.send({ t: 'start' }); } catch (e) {}
+    }
+  } else {
+    player2 = null;
+    document.getElementById('p2-hp-wrap').style.display = 'none';
+  }
+
   camX = 0; camZ = 0;
   joyActive = false;
 
@@ -1183,19 +1498,29 @@ function startRun() {
   }
 }
 
-function triggerDash() {
-  if (gameState !== 'playing' || !player || player.dashCd > 0) return;
-  const dir = getMoveInputWorld();
-  const ang = (dir.x !== 0 || dir.z !== 0) ? Math.atan2(dir.z, dir.x) : player.rot;
-  player.dashCd = getStage().isRichardMode ? 1.8 : 2.6;
-  player.dashTimer = 0.2;
-  player.invuln = Math.max(player.invuln, 0.28);
-  player.dashVX = Math.cos(ang) * 920;
-  player.dashVZ = Math.sin(ang) * 920;
-  player.targetRot = ang;
+function triggerDashFor(p, dir) {
+  if (gameState !== 'playing' || !p || p.downed || p.dashCd > 0) return;
+  const ang = (dir.x !== 0 || dir.z !== 0) ? Math.atan2(dir.z, dir.x) : p.rot;
+  p.dashCd = getStage().isRichardMode ? 1.8 : 2.6;
+  p.dashTimer = 0.2;
+  p.invuln = Math.max(p.invuln, 0.28);
+  p.dashVX = Math.cos(ang) * 920;
+  p.dashVZ = Math.sin(ang) * 920;
+  p.targetRot = ang;
   sfxDash();
-  addGridRipple(player.x, player.z, 22, 220, 62);
-  spawnSparks(player.x, player.z, 28, player.color, 260);
+  addGridRipple(p.x, p.z, 22, 220, 62);
+  spawnSparks(p.x, p.z, 28, p.color, 260);
+}
+
+function triggerDash() {
+  if (netRole === 'guest') {
+    if (netConn && netConn.open) {
+      const mv = getMoveInputWorld();
+      try { netConn.send({ t: 'input', x: mv.x, z: mv.z, dash: true }); } catch (e) {}
+    }
+    return;
+  }
+  triggerDashFor(player, getMoveInputWorld(1));
 }
 
 function damageEnemy(en, dmg, kx = 0, kz = 0, wId = null) {
@@ -1324,7 +1649,7 @@ function spawnBoss(angleOverride = null, silent = false) {
   bossIdx++;
   const ang = angleOverride !== null ? angleOverride : Math.random() * Math.PI * 2;
   const dist = 560 / camZoom;
-  const hp = Math.round(tpl.hp * (1 + cycle * 0.9) * stage.hpMult);
+  const hp = Math.round(tpl.hp * (1 + cycle * 0.9) * stage.hpMult * (isCoop() ? 1.45 : 1.0));
   const segs = (tpl.kind === 'ouroboros' || tpl.kind === 'leviathan')
     ? Array.from({ length: 10 }, (_, i) => ({ x: player.x + Math.cos(ang) * dist, z: player.z + Math.sin(ang) * dist, r: Math.max(10, tpl.r - i * 1.4) }))
     : null;
@@ -1656,16 +1981,35 @@ function fireWeapon(w, stats) {
 // ============================================================================
 // MAIN UPDATE LOOP
 // ============================================================================
-function getMoveInputWorld() {
+function getMoveInputWorld(pIdx = 1) {
   let sx = 0, sy = 0;
-  if (keys['KeyW'] || keys['ArrowUp']) sy -= 1;
-  if (keys['KeyS'] || keys['ArrowDown']) sy += 1;
-  if (keys['KeyA'] || keys['ArrowLeft']) sx -= 1;
-  if (keys['KeyD'] || keys['ArrowRight']) sx += 1;
-  if (joyActive) {
-    const dx = joyCurX - joyOriginX, dy = joyCurY - joyOriginY;
-    const len = Math.hypot(dx, dy);
-    if (len > 8) { sx = dx / Math.max(len, 48); sy = dy / Math.max(len, 48); }
+  if (mpMode === 'couch') {
+    if (pIdx === 1) {
+      if (keys['KeyW']) sy -= 1;
+      if (keys['KeyS']) sy += 1;
+      if (keys['KeyA']) sx -= 1;
+      if (keys['KeyD']) sx += 1;
+      if (joyActive) {
+        const dx = joyCurX - joyOriginX, dy = joyCurY - joyOriginY;
+        const len = Math.hypot(dx, dy);
+        if (len > 8) { sx = dx / Math.max(len, 48); sy = dy / Math.max(len, 48); }
+      }
+    } else {
+      if (keys['ArrowUp']) sy -= 1;
+      if (keys['ArrowDown']) sy += 1;
+      if (keys['ArrowLeft']) sx -= 1;
+      if (keys['ArrowRight']) sx += 1;
+    }
+  } else {
+    if (keys['KeyW'] || keys['ArrowUp']) sy -= 1;
+    if (keys['KeyS'] || keys['ArrowDown']) sy += 1;
+    if (keys['KeyA'] || keys['ArrowLeft']) sx -= 1;
+    if (keys['KeyD'] || keys['ArrowRight']) sx += 1;
+    if (joyActive) {
+      const dx = joyCurX - joyOriginX, dy = joyCurY - joyOriginY;
+      const len = Math.hypot(dx, dy);
+      if (len > 8) { sx = dx / Math.max(len, 48); sy = dy / Math.max(len, 48); }
+    }
   }
   const len = Math.hypot(sx, sy);
   if (len === 0) return { x: 0, z: 0 };
@@ -1682,7 +2026,20 @@ function lerpAngle(current, target, factor) {
 }
 
 function update(dt) {
-  if (gameState !== 'playing' || !player) return;
+  if (gameState !== 'playing') return;
+
+  // Online Guest only sends inputs & renders Host's state
+  if (netRole === 'guest') {
+    netSendTimer -= dt;
+    if (netSendTimer <= 0 && netConn && netConn.open) {
+      netSendTimer = 0.033;
+      const mv = getMoveInputWorld(1);
+      try { netConn.send({ t: 'input', x: mv.x, z: mv.z, dash: false }); } catch (e) {}
+    }
+    updateSparks(dt);
+    return;
+  }
+  if (!player) return;
 
   elapsed += dt;
   const stats = getPlayerStats();
@@ -1717,7 +2074,9 @@ function update(dt) {
 
   // Movement & Phase Dash
   const prevPX = player.x, prevPZ = player.z;
-  if (player.dashTimer > 0) {
+  if (player.downed) {
+    // Downed player cannot move until revived
+  } else if (player.dashTimer > 0) {
     player.dashTimer -= dt;
     player.x += player.dashVX * dt;
     player.z += player.dashVZ * dt;
@@ -1736,14 +2095,121 @@ function update(dt) {
   player.vz = (player.z - prevPZ) / safeDt;
 
   const turnSpeed = player.dashTimer > 0 ? 22 : 12;
-  player.rot = lerpAngle(player.rot, player.targetRot, 1 - Math.exp(-turnSpeed * dt));
+  if (!player.downed) {
+    player.rot = lerpAngle(player.rot, player.targetRot, 1 - Math.exp(-turnSpeed * dt));
+  }
 
-  camX += (player.x - camX) * Math.min(1, dt * 8);
-  camZ += (player.z - camZ) * Math.min(1, dt * 8);
+  // Update Player 2 (Couch or Online Co-op)
+  if (player2) {
+    const p2Stats = getPlayerStats(player2);
+    player2.maxHp = p2Stats.maxHp;
+    const p2Regen = stage.isRichardMode ? p2Stats.regen * 0.5 : p2Stats.regen;
+    if (!player2.downed && p2Regen > 0) player2.hp = Math.min(player2.maxHp, player2.hp + p2Regen * dt);
+    if (player2.invuln > 0) player2.invuln -= dt;
+    if (player2.damageFlash > 0) player2.damageFlash -= dt;
+    if (player2.dashCd > 0) player2.dashCd = Math.max(0, player2.dashCd - dt);
+    if (player2.overdriveTimer > 0) player2.overdriveTimer -= dt;
+
+    if (!player2.downed) {
+      const p2mv = mpMode === 'couch' ? getMoveInputWorld(2) : { x: remoteInput.x, z: remoteInput.z };
+      if (mpMode === 'online' && remoteInput.dash) {
+        remoteInput.dash = false;
+        triggerDashFor(player2, p2mv);
+      }
+      const prev2X = player2.x, prev2Z = player2.z;
+      if (player2.dashTimer > 0) {
+        player2.dashTimer -= dt;
+        player2.x += player2.dashVX * dt;
+        player2.z += player2.dashVZ * dt;
+        dashGhosts.push({ x: player2.x, z: player2.z, rot: player2.rot, life: 0.26, maxLife: 0.26, color: player2.color });
+      } else {
+        const spd2 = p2Stats.speed * (player2.overdriveTimer > 0 ? 1.28 : 1.0);
+        player2.x += p2mv.x * spd2 * dt;
+        player2.z += p2mv.z * spd2 * dt;
+        if (p2mv.x !== 0 || p2mv.z !== 0) player2.targetRot = Math.atan2(p2mv.z, p2mv.x);
+      }
+      player2.vx = (player2.x - prev2X) / safeDt;
+      player2.vz = (player2.z - prev2Z) / safeDt;
+      const tSpd2 = player2.dashTimer > 0 ? 22 : 12;
+      player2.rot = lerpAngle(player2.rot, player2.targetRot, 1 - Math.exp(-tSpd2 * dt));
+
+      // Fire P2 weapons by temporarily swapping player ref
+      player2.orbitBlades = [];
+      const savedP1 = player;
+      player = player2;
+      for (let i = 0; i < player2.weapons.length; i++) {
+        const w = player2.weapons[i];
+        if (w.id === 'orbit') {
+          const evo = w.evolved;
+          const count = 2 + Math.floor(w.lvl / 2) + p2Stats.amount + (evo ? 2 : 0);
+          const dist = (evo ? 112 : 82) * p2Stats.area;
+          const bladeR = (evo ? 14 : 10) * p2Stats.area;
+          const dmg = (14 + w.lvl * 6) * p2Stats.might * (evo ? 2.0 : 1.0);
+          w.orbitAngle = (w.orbitAngle || 0) + dt * (evo ? 4.8 : 3.1);
+          w.bladeSpin = (w.bladeSpin || 0) + dt * (evo ? 10 : 6.5);
+          for (let b = 0; b < count; b++) {
+            const ang = w.orbitAngle + (b * Math.PI * 2) / count;
+            const bx = player2.x + Math.cos(ang) * dist;
+            const bz = player2.z + Math.sin(ang) * dist;
+            player2.orbitBlades.push({ x: bx, z: bz, rot: w.bladeSpin, r: bladeR, color: evo ? '#ffd166' : player2.color });
+            for (let eIdx = enemies.length - 1; eIdx >= 0; eIdx--) {
+              const en = enemies[eIdx];
+              if ((!en.orbitCd || en.orbitCd <= 0) && Math.hypot(en.x - bx, en.z - bz) < bladeR + en.r) {
+                en.orbitCd = evo ? 0.16 : 0.24;
+                const ka = Math.atan2(en.z - player2.z, en.x - player2.x);
+                damageEnemy(en, dmg, Math.cos(ka) * 8, Math.sin(ka) * 8, 'orbit');
+              }
+            }
+          }
+        } else {
+          w.cd -= dt;
+          if (w.cd <= 0) fireWeapon(w, p2Stats);
+        }
+      }
+      player = savedP1;
+    }
+
+    // Revive Ring logic (stand inside downed teammate's ring for 3.0s)
+    [[player, player2], [player2, player]].forEach(([downP, aliveP]) => {
+      if (downP.downed && !aliveP.downed) {
+        if (Math.hypot(aliveP.x - downP.x, aliveP.z - downP.z) < 68) {
+          downP.reviveProg = (downP.reviveProg || 0) + dt;
+          if (downP.reviveProg >= 3.0) {
+            downP.downed = false;
+            downP.reviveProg = 0;
+            downP.hp = Math.round(downP.maxHp * 0.5);
+            downP.invuln = 2.0;
+            sfxLevel();
+            addShockwave(downP.x, downP.z, 180, '#34d399');
+            showBanner(`💚 PLAYER ${downP.id} REVIVED!`, '#34d399');
+          }
+        } else {
+          downP.reviveProg = Math.max(0, (downP.reviveProg || 0) - dt * 0.5);
+        }
+      }
+    });
+  }
+
+  // Camera tracks midpoint in Couch Co-op (auto-zooms out slightly if separated)
+  if (mpMode === 'couch' && player2) {
+    const alive = getAlivePlayers();
+    const tx = alive.length === 2 ? (alive[0].x + alive[1].x) * 0.5 : (alive[0] || player).x;
+    const tz = alive.length === 2 ? (alive[0].z + alive[1].z) * 0.5 : (alive[0] || player).z;
+    camX += (tx - camX) * Math.min(1, dt * 8);
+    camZ += (tz - camZ) * Math.min(1, dt * 8);
+    if (alive.length === 2) {
+      const sep = Math.hypot(alive[0].x - alive[1].x, alive[0].z - alive[1].z);
+      const targetZoom = Math.max(0.52, Math.min(0.82, 0.85 - Math.max(0, sep - 220) * 0.00055));
+      camZoom += (targetZoom - camZoom) * Math.min(1, dt * 4);
+    }
+  } else {
+    camX += (player.x - camX) * Math.min(1, dt * 8);
+    camZ += (player.z - camZ) * Math.min(1, dt * 8);
+  }
 
   // Weapons Cooldowns & Smooth Per-Frame Orbit Blades
   player.orbitBlades = [];
-  for (let i = 0; i < player.weapons.length; i++) {
+  if (!player.downed) for (let i = 0; i < player.weapons.length; i++) {
     const w = player.weapons[i];
     if (w.id === 'orbit') {
       const evo = w.evolved;
@@ -2016,7 +2482,8 @@ function update(dt) {
     if (en.orbitCd > 0) en.orbitCd -= dt;
 
     const chill = en.chillTimer > 0 ? 0.5 : 1.0;
-    const dx = player.x - en.x, dz = player.z - en.z;
+    const tgtP = getNearestAlivePlayer(en.x, en.z);
+    const dx = tgtP.x - en.x, dz = tgtP.z - en.z;
     const dist = Math.max(1, Math.hypot(dx, dz));
     let moveSpd = en.spd * chill;
 
@@ -2180,7 +2647,7 @@ function update(dt) {
       }
     }
 
-    if (dist < en.r + 14) hurtPlayer(en.isBoss ? 18 : 10);
+    if (dist < en.r + 14) hurtPlayer(en.isBoss ? 18 : 10, tgtP);
   }
 
   // Update Enemy Bullets (Supports Homing Seekers, Splitting Orbs & Mines)
@@ -2215,16 +2682,18 @@ function update(dt) {
     }
     b.x += b.vx * dt; b.z += b.vz * dt;
     if (b.life <= 0) { enemyBullets.splice(i, 1); continue; }
-    if (Math.hypot(b.x - player.x, b.z - player.z) < b.r + 12) {
+    const hitP = getAlivePlayers().find(ap => Math.hypot(b.x - ap.x, b.z - ap.z) < b.r + 12);
+    if (hitP) {
       enemyBullets.splice(i, 1);
-      hurtPlayer(12);
+      hurtPlayer(12, hitP);
     }
   }
 
   // Collect Gems & Coins
   for (let i = gems.length - 1; i >= 0; i--) {
     const g = gems[i];
-    const dx = player.x - g.x, dz = player.z - g.z;
+    const gp = getNearestAlivePlayer(g.x, g.z);
+    const dx = gp.x - g.x, dz = gp.z - g.z;
     const d = Math.hypot(dx, dz);
     if (d < stats.magnet) {
       g.x += (dx / Math.max(1, d)) * 520 * dt;
@@ -2330,32 +2799,52 @@ function update(dt) {
   // Update GPU Sparks (3D Gravity + Floor Bounce)
   updateSparks(dt);
   updateHUD();
+
+  // Online Host: stream state snapshot to Guest (~25Hz)
+  if (netRole === 'host' && netConn && netConn.open) {
+    netSendTimer -= dt;
+    if (netSendTimer <= 0) {
+      netSendTimer = 0.04;
+      sendHostSnapshot();
+    }
+  }
 }
 
-function hurtPlayer(rawDmg) {
-  if (player.invuln > 0) return;
+function hurtPlayer(rawDmg, targetP = null) {
+  const p = targetP || player;
+  if (!p || p.downed || p.invuln > 0) return;
   const stage = getStage();
-  const stats = getPlayerStats();
+  const stats = getPlayerStats(p);
   const scaledRaw = stage.isRichardMode ? rawDmg * 2.2 : rawDmg;
   const dmg = Math.max(2, scaledRaw - stats.armor);
-  player.hp -= dmg;
-  player.invuln = stage.isRichardMode ? 0.22 : 0.45;
-  player.damageFlash = 0.25;
+  p.hp -= dmg;
+  p.invuln = stage.isRichardMode ? 0.22 : 0.45;
+  p.damageFlash = 0.25;
   shakeAmt = 12;
-  addGridRipple(player.x, player.z, 24, 220, 62);
-  spawnSparks(player.x, player.z, 35, '#ff2a85', 260);
+  addGridRipple(p.x, p.z, 24, 220, 62);
+  spawnSparks(p.x, p.z, 35, '#ff2a85', 260);
   sfxBoom();
   if (stage.isRichardMode) {
     noHitTimer = 0;
-    if (richardTauntCd <= 0 && player.hp > 0) {
+    if (richardTauntCd <= 0 && p.hp > 0) {
       richardTauntCd = 6.0;
       const taunt = RICHARD_HIT_TAUNTS[Math.floor(Math.random() * RICHARD_HIT_TAUNTS.length)];
       showBanner(taunt, '#ff2a85');
     }
   }
-  if (player.hp <= 0) {
-    player.hp = 0;
-    endRun(false);
+  if (p.hp <= 0) {
+    p.hp = 0;
+    if (isCoop()) {
+      p.downed = true;
+      p.reviveProg = 0;
+      if (getAlivePlayers().length === 0) {
+        endRun(false);
+      } else {
+        showBanner(`⚠ PLAYER ${p.id} DOWN! STAND IN RING FOR 3s TO REVIVE`, '#ff2a85');
+      }
+    } else {
+      endRun(false);
+    }
   }
 }
 
@@ -2710,19 +3199,33 @@ function render3D() {
     dynamicGroup.add(m);
   });
 
-  // 7. Player Ship (LOCKED-IN BOLD HOLLOW MINIMALIST ARROWHEAD CHEVRON) + Orbit Blades + Dash Ghosts
-  if (player) {
-    // Dash Afterimages
-    dashGhosts.forEach(g => {
-      const gh = new THREE.Line(getChevronGeo(), getLineMat(player.color, (g.life / g.maxLife) * 0.5));
-      gh.position.set(g.x, 16, g.z);
-      gh.rotation.y = -g.rot;
-      dynamicGroup.add(gh);
-    });
+  // 7. Player Ship(s) (LOCKED-IN BOLD HOLLOW MINIMALIST ARROWHEAD CHEVRON) + Orbit Blades + Dash Ghosts + Revive Rings
+  dashGhosts.forEach(g => {
+    const gh = new THREE.Line(getChevronGeo(), getLineMat(g.color || (player ? player.color : '#3ef6ff'), (g.life / g.maxLife) * 0.5));
+    gh.position.set(g.x, 16, g.z);
+    gh.rotation.y = -g.rot;
+    dynamicGroup.add(gh);
+  });
 
-    // Smooth Per-Frame Orbit Blades
-    player.orbitBlades.forEach(b => {
-      addLineLoop([new THREE.Vector3(player.x, 16, player.z), new THREE.Vector3(b.x, 16, b.z)], '#3ef6ff', 0.18);
+  getAllPlayers().forEach(p => {
+    if (p.downed) {
+      // Wireframe Revive Ring around downed ship
+      const outer = new THREE.Line(getRingGeo(28), getLineMat('#ff2a85', 0.9));
+      outer.position.set(p.x, 6, p.z);
+      outer.scale.set(68, 1, 68);
+      outer.rotation.y = elapsed * 1.2;
+      dynamicGroup.add(outer);
+      const prog = Math.min(1, (p.reviveProg || 0) / 3.0);
+      if (prog > 0) {
+        const inner = new THREE.Line(getRingGeo(28), getLineMat('#34d399', 0.98));
+        inner.position.set(p.x, 9, p.z);
+        inner.scale.set(68 * prog, 1, 68 * prog);
+        dynamicGroup.add(inner);
+      }
+    }
+
+    (p.orbitBlades || []).forEach(b => {
+      addLineLoop([new THREE.Vector3(p.x, 16, p.z), new THREE.Vector3(b.x, 16, b.z)], p.color, 0.18);
       const bm = new THREE.LineSegments(getPolyEdgeGeo(3, 0.8), getLineMat(b.color, 0.98));
       bm.position.set(b.x, 16, b.z);
       bm.scale.setScalar(b.r);
@@ -2730,20 +3233,19 @@ function render3D() {
       dynamicGroup.add(bm);
     });
 
-    // Dark hollow core mask + bold double-rim wireframe arrowhead chevron
-    const shipColor = player.damageFlash > 0 ? '#ff2a85' : player.color;
+    const shipColor = p.downed ? '#ff2a85' : (p.damageFlash > 0 ? '#ff2a85' : p.color);
     const mask = new THREE.Mesh(geoCache._chevronMask || (getChevronGeo(), geoCache._chevronMask), getDarkMaskMat());
-    mask.position.set(player.x, 15.5, player.z);
-    mask.rotation.y = -player.rot;
+    mask.position.set(p.x, 15.5, p.z);
+    mask.rotation.y = -p.rot;
     dynamicGroup.add(mask);
 
     for (let rim = 0; rim < 2; rim++) {
-      const ch = new THREE.Line(getChevronGeo(), getLineMat(shipColor, 1.0));
-      ch.position.set(player.x, 16 + rim * 2.2, player.z);
-      ch.rotation.y = -player.rot;
+      const ch = new THREE.Line(getChevronGeo(), getLineMat(shipColor, p.downed ? 0.55 : 1.0));
+      ch.position.set(p.x, 16 + rim * 2.2, p.z);
+      ch.rotation.y = -p.rot;
       dynamicGroup.add(ch);
     }
-  }
+  });
 
   renderer.render(scene, camera);
 }
@@ -2841,7 +3343,11 @@ function renderOverlay2D() {
 function updateHUD() {
   if (!player) return;
   document.getElementById('hp-fill').style.width = `${Math.max(0, (player.hp / player.maxHp) * 100)}%`;
-  document.getElementById('hp-text').textContent = `HP ${Math.ceil(player.hp)} / ${player.maxHp}`;
+  document.getElementById('hp-text').textContent = `${isCoop() ? 'P1 ' : ''}HP ${Math.ceil(player.hp)} / ${player.maxHp}`;
+  if (player2) {
+    document.getElementById('p2-hp-fill').style.width = `${Math.max(0, (player2.hp / player2.maxHp) * 100)}%`;
+    document.getElementById('p2-hp-text').textContent = player2.downed ? 'P2 DOWN (REVIVE!)' : `P2 HP ${Math.ceil(player2.hp)} / ${player2.maxHp}`;
+  }
   document.getElementById('xp-fill').style.width = `${Math.min(100, (xp / nextXP) * 100)}%`;
   document.getElementById('xp-text').textContent = `LVL ${level}`;
   document.getElementById('kills-val').textContent = kills;
@@ -3016,57 +3522,44 @@ function getDraftBenefits(opt) {
   return lines;
 }
 
-function openDraft() {
+function applyDraftChoice(targetP, opt) {
+  if (!targetP || !opt) return;
+  if (opt.type === 'evo') {
+    const w = targetP.weapons.find(x => x.id === opt.wId);
+    if (w) evolveWeapon(w);
+  } else if (opt.type === 'wep') {
+    const w = targetP.weapons.find(x => x.id === opt.wId);
+    if (w) w.lvl++;
+    else targetP.weapons.push({ id: opt.wId, lvl: 1, cd: 0.1, evolved: false, orbitAngle: 0, bladeSpin: 0 });
+  } else if (opt.type === 'pas') {
+    targetP.passives[opt.pId] = (targetP.passives[opt.pId] || 0) + 1;
+  } else {
+    targetP.hp = Math.min(targetP.maxHp, targetP.hp + targetP.maxHp * 0.4);
+    runCoins += 30;
+  }
+}
+
+function checkResumeOnlineDraft() {
+  if (onlineDraftDone.p1 && onlineDraftDone.p2) {
+    closeModals();
+    gameState = 'playing';
+    if (netConn && netConn.open) {
+      try { netConn.send({ t: 'resume' }); } catch (e) {}
+    }
+  }
+}
+
+function openGuestDraft(picks) {
   gameState = 'draft';
   joyActive = false;
   sfxLevel();
-
-  const pool = [];
-  // 1. Ready Evolutions first
-  player.weapons.forEach(w => {
-    const def = WEAPONS[w.id];
-    if (!w.evolved && w.lvl >= 5 && player.passives[def.pair]) {
-      pool.push({ type: 'evo', wId: w.id, title: def.evoName, icon: def.icon, tag: '★ EVOLUTION', desc: `Evolve ${def.name} into its ultimate form!` });
-    }
-  });
-  // 2. Existing weapons < Lv5
-  player.weapons.forEach(w => {
-    if (!w.evolved && w.lvl < 5) {
-      const def = WEAPONS[w.id];
-      pool.push({ type: 'wep', wId: w.id, title: def.name, icon: def.icon, tag: `UPGRADE → Lv ${w.lvl + 1}`, desc: def.desc });
-    }
-  });
-  // 3. New weapons (up to 6 slots)
-  if (player.weapons.length < 6) {
-    Object.values(WEAPONS).forEach(def => {
-      if (!player.weapons.some(w => w.id === def.id)) {
-        pool.push({ type: 'wep', wId: def.id, title: def.name, icon: def.icon, tag: 'NEW WEAPON', desc: def.desc });
-      }
-    });
-  }
-  // 4. Passives (up to 6 slots)
-  Object.values(PASSIVES).forEach(p => {
-    const cur = player.passives[p.id] || 0;
-    if (cur < p.max && (cur > 0 || Object.keys(player.passives).length < 6)) {
-      pool.push({ type: 'pas', pId: p.id, title: p.name, icon: p.icon, tag: cur ? `PASSIVE → Lv ${cur + 1}` : 'NEW PASSIVE', desc: p.desc });
-    }
-  });
-
-  // Pick 3 choices (always prioritize an evolution if ready)
-  const evos = pool.filter(c => c.type === 'evo');
-  const rest = pool.filter(c => c.type !== 'evo').sort(() => Math.random() - 0.5);
-  const draftCount = getStage().isRichardMode ? 2 : 3;
-  const picks = [...evos.slice(0, 1), ...rest].slice(0, draftCount);
-  if (picks.length === 0) {
-    picks.push({ type: 'bonus', title: 'Nanite Surge', icon: '💚', tag: 'BONUS', desc: 'Restore 40% HP and gain +30 Data Coins.' });
-  }
-
+  document.getElementById('draft-sub').textContent = 'PLAYER 2 — Choose 1 module to install';
   const wrap = document.getElementById('draft-cards');
   wrap.innerHTML = '';
-  picks.forEach(opt => {
+  (picks || []).forEach(opt => {
     const card = document.createElement('div');
     card.className = 'draft-card' + (opt.type === 'evo' ? ' evo' : '');
-    const benefitsHtml = getDraftBenefits(opt).map(line => `<div>${line}</div>`).join('');
+    const benefitsHtml = (opt.benefits || []).map(line => `<div>${line}</div>`).join('');
     card.innerHTML = `
       <span class="draft-tag">${opt.tag}</span>
       <div style="font-size:18px;font-weight:900;">${opt.icon} ${opt.title}</div>
@@ -3074,27 +3567,115 @@ function openDraft() {
       <div class="draft-benefits">${benefitsHtml}</div>
     `;
     card.onclick = () => {
-      if (opt.type === 'evo') {
-        const w = player.weapons.find(x => x.id === opt.wId);
-        if (w) evolveWeapon(w);
-      } else if (opt.type === 'wep') {
-        const w = player.weapons.find(x => x.id === opt.wId);
-        if (w) w.lvl++;
-        else player.weapons.push({ id: opt.wId, lvl: 1, cd: 0.1, evolved: false, orbitAngle: 0, bladeSpin: 0 });
-      } else if (opt.type === 'pas') {
-        player.passives[opt.pId] = (player.passives[opt.pId] || 0) + 1;
-      } else {
-        player.hp = Math.min(player.maxHp, player.hp + player.maxHp * 0.4);
-        runCoins += 30;
+      if (netConn && netConn.open) {
+        try { netConn.send({ t: 'draftPick', opt }); } catch (e) {}
       }
-      updateLoadoutHUD();
-      closeModals();
-      gameState = 'playing';
+      wrap.innerHTML = '<div class="small-muted" style="padding:18px;text-align:center;">✅ Installed! Waiting for Host...</div>';
     };
     wrap.appendChild(card);
   });
-
   document.getElementById('modal-draft').classList.add('open');
+}
+
+function buildDraftPicksFor(targetP) {
+  const savedP = player;
+  player = targetP;
+  const pool = [];
+  targetP.weapons.forEach(w => {
+    const def = WEAPONS[w.id];
+    if (!w.evolved && w.lvl >= 5 && targetP.passives[def.pair]) {
+      pool.push({ type: 'evo', wId: w.id, title: def.evoName, icon: def.icon, tag: '★ EVOLUTION', desc: `Evolve ${def.name} into its ultimate form!` });
+    }
+  });
+  targetP.weapons.forEach(w => {
+    if (!w.evolved && w.lvl < 5) {
+      const def = WEAPONS[w.id];
+      pool.push({ type: 'wep', wId: w.id, title: def.name, icon: def.icon, tag: `UPGRADE → Lv ${w.lvl + 1}`, desc: def.desc });
+    }
+  });
+  if (targetP.weapons.length < 6) {
+    Object.values(WEAPONS).forEach(def => {
+      if (!targetP.weapons.some(w => w.id === def.id)) {
+        pool.push({ type: 'wep', wId: def.id, title: def.name, icon: def.icon, tag: 'NEW WEAPON', desc: def.desc });
+      }
+    });
+  }
+  Object.values(PASSIVES).forEach(p => {
+    const cur = targetP.passives[p.id] || 0;
+    if (cur < p.max && (cur > 0 || Object.keys(targetP.passives).length < 6)) {
+      pool.push({ type: 'pas', pId: p.id, title: p.name, icon: p.icon, tag: cur ? `PASSIVE → Lv ${cur + 1}` : 'NEW PASSIVE', desc: p.desc });
+    }
+  });
+  const evos = pool.filter(c => c.type === 'evo');
+  const rest = pool.filter(c => c.type !== 'evo').sort(() => Math.random() - 0.5);
+  const draftCount = getStage().isRichardMode ? 2 : 3;
+  const picks = [...evos.slice(0, 1), ...rest].slice(0, draftCount);
+  if (picks.length === 0) {
+    picks.push({ type: 'bonus', title: 'Nanite Surge', icon: '💚', tag: 'BONUS', desc: 'Restore 40% HP and gain +30 Data Coins.' });
+  }
+  picks.forEach(opt => { opt.benefits = getDraftBenefits(opt); });
+  player = savedP;
+  return picks;
+}
+
+function renderDraftFor(targetP, label, onDone) {
+  document.getElementById('draft-sub').textContent = label;
+  const picks = buildDraftPicksFor(targetP);
+  const wrap = document.getElementById('draft-cards');
+  wrap.innerHTML = '';
+  picks.forEach(opt => {
+    const card = document.createElement('div');
+    card.className = 'draft-card' + (opt.type === 'evo' ? ' evo' : '');
+    const benefitsHtml = (opt.benefits || []).map(line => `<div>${line}</div>`).join('');
+    card.innerHTML = `
+      <span class="draft-tag">${opt.tag}</span>
+      <div style="font-size:18px;font-weight:900;">${opt.icon} ${opt.title}</div>
+      <div class="small-muted">${opt.desc}</div>
+      <div class="draft-benefits">${benefitsHtml}</div>
+    `;
+    card.onclick = () => {
+      applyDraftChoice(targetP, opt);
+      updateLoadoutHUD();
+      onDone();
+    };
+    wrap.appendChild(card);
+  });
+  document.getElementById('modal-draft').classList.add('open');
+}
+
+function openDraft() {
+  gameState = 'draft';
+  joyActive = false;
+  sfxLevel();
+
+  if (mpMode === 'couch' && player2) {
+    renderDraftFor(player, 'PLAYER 1 — Choose 1 module to install', () => {
+      renderDraftFor(player2, 'PLAYER 2 — Choose 1 module to install', () => {
+        closeModals();
+        gameState = 'playing';
+      });
+    });
+    return;
+  }
+
+  if (mpMode === 'online' && netRole === 'host' && player2 && netConn && netConn.open) {
+    onlineDraftDone = { p1: false, p2: false };
+    const p2Picks = buildDraftPicksFor(player2);
+    try { netConn.send({ t: 'draft', picks: p2Picks }); } catch (e) {}
+    renderDraftFor(player, 'PLAYER 1 (HOST) — Choose 1 module to install', () => {
+      onlineDraftDone.p1 = true;
+      if (!onlineDraftDone.p2) {
+        document.getElementById('draft-cards').innerHTML = '<div class="small-muted" style="padding:18px;text-align:center;">✅ Installed! Waiting for Player 2...</div>';
+      }
+      checkResumeOnlineDraft();
+    });
+    return;
+  }
+
+  renderDraftFor(player, 'Choose 1 module to install', () => {
+    closeModals();
+    gameState = 'playing';
+  });
 }
 
 function endRun(victory) {
@@ -3330,7 +3911,12 @@ function importSaveCode() {
 function initInputListeners() {
   window.addEventListener('keydown', e => {
     keys[e.code] = true;
-    if (e.code === 'Space' || e.code === 'ShiftLeft' || e.code === 'ShiftRight') triggerDash();
+    if (mpMode === 'couch') {
+      if (e.code === 'Space' || e.code === 'ShiftLeft') triggerDashFor(player, getMoveInputWorld(1));
+      if (e.code === 'ShiftRight' || e.code === 'Enter') triggerDashFor(player2, getMoveInputWorld(2));
+    } else {
+      if (e.code === 'Space' || e.code === 'ShiftLeft' || e.code === 'ShiftRight') triggerDash();
+    }
     if (e.code === 'Escape' || e.code === 'KeyP') {
       if (gameState === 'playing' || gameState === 'paused') togglePause();
     }
